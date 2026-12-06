@@ -160,14 +160,27 @@ It only touches the HDC codec audio: the analog audio SDR# produces is left alon
 does not change when you enable it, so it reads as width rather than as volume. The state is not
 persisted: every SDR# session starts at `Surround OFF`.
 
+### Sidebands during tropo or E-skip
+
+During tropo or E-skip, a distant FM station on the adjacent channel (±200 kHz) can cover one of the
+local station's two digital sidebands and make it lose sync. While HD decoding is on, SDR#'s
+spectrum lights each sideband in use light green with its MER; the one with the lower MER is
+usually the covered one. Untick its checkbox, **Lower sideband** (left, below the carrier) or
+**Upper sideband** (right), and the decoder carries on with the other: the switched-off sideband is
+grey-hatched with "OFF". It still shows its MER, also in brackets on the "MER L / U" card: when it
+climbs back to the other one's, the foreign station has gone and you can tick it again. Both cannot
+be off at once. The choice applies to that station only: moving more than 50 kHz from where you
+switched it off brings both back, and it is not saved when SDR# closes. HD1 keeps playing on
+one sideband; a program the station carries in the extended partitions needs both.
+
 ## Professional monitor and artwork
 
 The panel reports separately:
 
 - RF power measured in dBFS over the received IQ.
 - Estimated dBm level. Trim the **dBm** field against a known reference signal; this value is no substitute for a calibrated RF meter.
-- SNR derived from the average MER of both sidebands.
-- Lower/upper MER and BER.
+- SNR derived from the average MER of both sidebands, or from the MER of the only one in use.
+- Lower/upper MER (below / above the carrier) and BER.
 - Real bitrate of the HDC packets of the selected subchannel.
 - Continuous IQ rate, VFO offset and dBFS peak, with no extra FFT load.
 - HD buffer state and the list of subchannels the station actually broadcasts.
@@ -186,6 +199,7 @@ The panel reports separately:
 | No HD lock | Frequency, bandwidth, sample rate or MER insufficient | Centre the frequency, use 400 kHz and check antenna and gain |
 | Analog plays but HD never does | The station does not broadcast NRSC-5, or its sidebands are weak | Try a confirmed HD station and watch MER/BER |
 | Gaps when changing subchannel | Large buffer | The silence lasts as long as **Buffer**; lower it to shorten it |
+| The **Lower/Upper sideband** checkboxes are greyed out | The `libnrsc5.dll` in `NRSC5Runtime` is not the plugin's | Reinstall the package; do not copy another program's libnrsc5 over it |
 
 ## 9. Uninstall
 
@@ -212,6 +226,15 @@ By default it looks for the nrsc5 Win64 runtime in a sibling folder, `..\FM-DX-W
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build.ps1 -Nrsc5Runtime "C:\Path\To\nrsc5"
+```
+
+`libnrsc5.dll` does not come from that runtime. The plugin ships its own, built with
+`native\patches\nrsc5-sidebands.patch` so a sideband can be switched off. Build it once before
+packaging; without it `Build.ps1` stops. It uses the MSYS2 and faad2 that the
+FM-DX-Windows-Portable build leaves behind, without writing to that folder:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\native\Build-Libnrsc5.ps1
 ```
 
 To install what you just built:

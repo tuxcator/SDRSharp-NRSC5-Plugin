@@ -10,3 +10,14 @@
 /vendor/nrsc5/win-x64/*.dll
 *.user
 *.suo
+# Grabacion de IQ del banco de bandas laterales (215 MB) y compilacion nativa de libnrsc5:
+/tests/SidebandChecks/recordings/
+/native/build/
+/native/out/
+/native/nrsc5-pristine/
+# Copias grandes que no hacen falta para compilar: la muestra de nrsc5 (23 MB) y la libnrsc5 de
+# serie de referencia (la misma de FM-DX-Windows-Portable\runtime\nrsc5):
+/native/reference/
+/native/nrsc5/support/sample.xz
+# Registro y archivos de trabajo de los planes (copias de DLL, logs):
+/.superpowers/

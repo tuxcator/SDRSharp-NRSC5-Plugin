@@ -55,6 +55,8 @@ Capturado con un Airspy HF+ Discovery a 912 ksps. El campo `Device SN` está enm
 - Buffer de audio HD opcional y ajustable por segundos, con indicador de llenado.
 - Monitor profesional con potencia dBFS, dBm estimado y calibrable, SNR/MER, MER lateral, BER y
   bitrate HDC real del subcanal seleccionado.
+- Bandas laterales HD iluminadas en verde claro sobre el espectro de SDR#, con su MER, y casillas
+  para apagar la que tape una emisora extranjera en condiciones de tropo o E-skip.
 - Subcanales HD1 a HD8, con selector Previous/Next que recorre únicamente los que la emisora
   transmite, descubiertos por la tabla SIG.
 - Efecto envolvente opcional que ensancha la imagen estéreo del audio HD.
@@ -112,6 +114,17 @@ así que conservar un HD2 o HD3 al pasar a una emisora que solo transmite HD1 de
 esperando un audio que nunca llega. Un ajuste fino de la misma emisora, por debajo de 50 kHz, respeta
 el subcanal en el que esté. Fuera de eso el selector solo se mueve cuando pulsa **PREVIOUS** o
 **NEXT**.
+
+**Bandas laterales.** Con tropo o E-skip, una FM lejana a 200 kHz puede tapar una de las dos
+bandas laterales digitales de la emisora local y hacerle perder la sincronía. Desmarque **Lower
+sideband** (la de la izquierda en el espectro, por debajo de la portadora) o **Upper sideband** (la
+de la derecha) y el decodificador sigue solo con la limpia. En el espectro, cada banda en uso se
+ilumina en verde claro con su MER, y la apagada se ve rayada en gris con «OFF»; la que tenga el MER
+más bajo suele ser la tapada. La apagada sigue mostrando su MER (entre paréntesis en la tarjeta «MER
+L / U»): cuando sube hasta el de la otra, la extranjera se fue y puede volver a marcarla. No se
+pueden apagar las dos, y al sintonizar otra emisora vuelven las dos. HD1 sigue sonando con una sola banda; un programa que la emisora lleve en las particiones
+extendidas necesita las dos. Si las casillas salen deshabilitadas, la `libnrsc5.dll` instalada no
+es la de este plugin.
 
 **El cambio de subcanal** no deja pasar la emisión analógica: el nivel baja con una rampa de 20 ms,
 el silencio cubre el rellenado del búfer y el nuevo subcanal entra con otra rampa.
@@ -188,6 +201,17 @@ También puede indicar otra ubicación:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build.ps1 -Nrsc5Runtime "C:\Ruta\A\nrsc5"
 ```
+
+De ese runtime se toman todas las DLL menos `libnrsc5.dll`: el plugin usa la suya, con
+[`native/patches/nrsc5-sidebands.patch`](native/patches/nrsc5-sidebands.patch) para poder apagar
+una banda lateral. Compílela una vez antes del paquete. Usa el MSYS2 y la faad2 que deja la
+compilación de FM-DX-Windows-Portable, sin escribir en esa carpeta ni descargar nada:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\native\Build-Libnrsc5.ps1
+```
+
+Sin `native\out\libnrsc5.dll`, `Build.ps1` se detiene en vez de empaquetar la libnrsc5 de serie.
 
 ## Smart App Control de Windows 11
 

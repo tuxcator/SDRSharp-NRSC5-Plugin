@@ -54,6 +54,8 @@ Captured with an Airspy HF+ Discovery at 912 ksps. The `Device SN` field is mask
 - Optional HD audio buffer, adjustable in seconds, with a fill indicator.
 - Professional monitor: dBFS power, calibrated dBm estimate, SNR/MER, per-sideband MER, BER and the
   real HDC bitrate of the selected subchannel.
+- HD sidebands lit light green on SDR#'s spectrum with their MER, and checkboxes to switch off the
+  one a foreign station covers during tropo or E-skip.
 - Subchannels HD1 to HD8, with a Previous/Next selector that steps only through the ones the station
   actually broadcasts, discovered from the SIG table.
 - Optional surround effect that widens the HD stereo image.
@@ -109,6 +111,17 @@ App Control and a troubleshooting table.
 so carrying an HD2 or HD3 choice over to a station that only broadcasts HD1 would leave the decoder
 waiting for audio that never arrives. Fine tuning the same station, under 50 kHz, keeps the
 subchannel you are on. Beyond that the selector only moves when you press **PREVIOUS** or **NEXT**.
+
+**Sidebands.** During tropo or E-skip, a distant FM station 200 kHz away can cover one of the local
+station's two digital sidebands and make it lose sync. Untick **Lower sideband** (the left one on the
+spectrum, below the carrier) or **Upper sideband** (the right one) and the decoder carries on with the
+clean one alone. On the spectrum each sideband in use is lit light green with its MER, and a
+switched-off one is grey-hatched with "OFF"; the one with the lower MER is usually the covered one.
+A switched-off sideband still shows its MER (in brackets on the "MER L / U" card): when it climbs
+back to the other one's, the foreign station has gone and you can tick it again. Both cannot be off
+at once, and tuning another station brings both back. HD1 keeps playing on one
+sideband; a program the station carries in the extended partitions needs both. If the checkboxes
+are greyed out, the installed `libnrsc5.dll` is not this plugin's.
 
 **Switching subchannels** does not let the analog programme through: the level ramps down over 20 ms,
 silence covers the buffer refill, and the new subchannel ramps back in.
@@ -183,6 +196,17 @@ To point it somewhere else:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build.ps1 -Nrsc5Runtime "C:\Path\To\nrsc5"
 ```
+
+Every DLL comes from that runtime except `libnrsc5.dll`: the plugin ships its own, with
+[`native/patches/nrsc5-sidebands.patch`](native/patches/nrsc5-sidebands.patch) so a sideband can be
+switched off. Build it once before packaging. It uses the MSYS2 and faad2 that the
+FM-DX-Windows-Portable build leaves behind, without writing to that folder or downloading anything:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\native\Build-Libnrsc5.ps1
+```
+
+Without `native\out\libnrsc5.dll`, `Build.ps1` stops instead of packaging the stock libnrsc5.
 
 ## Windows 11 Smart App Control
 

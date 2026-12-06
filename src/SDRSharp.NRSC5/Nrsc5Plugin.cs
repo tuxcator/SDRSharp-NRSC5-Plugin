@@ -22,6 +22,7 @@ public sealed class Nrsc5Plugin : ISharpPlugin, ICanLazyLoadGui, ISupportStatus,
     private IqHook? _iqHook;
     private AudioHook? _audioHook;
     private Nrsc5Panel? _panel;
+    private SidebandOverlay? _overlay;
     private long _lastFrequency;
 
     public string DisplayName => "NRSC-5 HD Radio by tuxcator";
@@ -49,12 +50,17 @@ public sealed class Nrsc5Plugin : ISharpPlugin, ICanLazyLoadGui, ISupportStatus,
         _control = control;
         _lastFrequency = control.Frequency;
         _engine = new Nrsc5Engine();
+        _engine.SetInitialFrequency(control.Frequency);
         _engine.SetTuningOffset(control.Frequency - control.CenterFrequency);
         _iqHook = new IqHook(_engine);
         _audioHook = new AudioHook(_engine);
         control.RegisterStreamHook(_iqHook, ProcessorType.RawIQ);
         control.RegisterStreamHook(_audioHook, ProcessorType.MonitorAF);
         control.PropertyChanged += ControlOnPropertyChanged;
+        // The sideband zones belong to the spectrum, not to the panel: they show whenever HD
+        // decoding is on, even with the panel closed.
+        _overlay = new SidebandOverlay(control, _engine);
+        _overlay.Attach();
     }
 
     /// <summary>
@@ -86,8 +92,10 @@ public sealed class Nrsc5Plugin : ISharpPlugin, ICanLazyLoadGui, ISupportStatus,
             if (_audioHook is not null) _control.UnregisterStreamHook(_audioHook);
         }
 
+        _overlay?.Dispose();
         _panel?.Dispose();
         _engine?.Dispose();
+        _overlay = null;
         _panel = null;
         _engine = null;
         _iqHook = null;

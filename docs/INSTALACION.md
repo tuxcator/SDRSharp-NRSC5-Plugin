@@ -160,14 +160,28 @@ Actúa solo sobre el audio del códec HDC: el audio analógico que genera SDR# n
 centro no cambia al activarlo, así que se percibe como anchura y no como volumen. El estado no se
 guarda: cada vez que abra SDR# arranca en `Surround OFF`.
 
+### Bandas laterales con tropo o E-skip
+
+Con tropo o E-skip, una FM lejana en el canal adyacente (±200 kHz) puede tapar una de las dos
+bandas laterales digitales de la emisora local y hacerle perder la sincronía. Mientras la
+decodificación HD está activa, el espectro de SDR# ilumina en verde claro cada banda en uso con su
+MER; la que tenga el MER más bajo suele ser la tapada. Desmarque su casilla, **Lower sideband**
+(izquierda, por debajo de la portadora) o **Upper sideband** (derecha), y el decodificador sigue con
+la otra: la banda apagada se ve rayada en gris con «OFF». Sigue mostrando su MER, también entre
+paréntesis en la tarjeta «MER L / U»: cuando sube hasta el de la otra, la extranjera se fue y puede
+volver a marcarla. No se pueden apagar las dos. La elección vale solo para esa emisora: al alejarse
+más de 50 kHz de donde la apagó vuelven las dos, y no se guarda al cerrar SDR#. HD1
+sigue sonando con una sola banda; un programa que la emisora lleve en las particiones extendidas
+necesita las dos.
+
 ## Monitor profesional y Artwork
 
 El panel muestra de forma separada:
 
 - Potencia RF medida en dBFS sobre el IQ recibido.
 - Nivel dBm estimado. Ajuste el campo **dBm** usando una señal de referencia conocida; este valor no sustituye un medidor RF calibrado.
-- SNR derivado del promedio MER de ambas bandas laterales.
-- MER inferior/superior y BER.
+- SNR derivado del promedio MER de ambas bandas laterales, o del MER de la única en uso.
+- MER inferior/superior (por debajo / por encima de la portadora) y BER.
 - Bitrate real de los paquetes HDC del subcanal seleccionado.
 - Información continua de tasa IQ, desplazamiento VFO y pico dBFS sin carga FFT adicional.
 - Estado del buffer HD y lista de los subcanales que la emisora transmite realmente.
@@ -186,6 +200,7 @@ El panel muestra de forma separada:
 | No sincroniza HD | Frecuencia, ancho, muestra o MER insuficiente | Centre la frecuencia, use 400 kHz y revise antena/ganancia |
 | Se oye analógico pero no HD | La emisora no transmite NRSC-5 o sus laterales son débiles | Pruebe una emisora HD confirmada y observe MER/BER |
 | Cortes al cambiar de subcanal | Búfer alto | El silencio dura lo que valga **Buffer**; bájelo para acortarlo |
+| Las casillas **Lower/Upper sideband** salen en gris | La `libnrsc5.dll` de `NRSC5Runtime` no es la del plugin | Reinstale el paquete; no copie encima la libnrsc5 de otro programa |
 
 ## 9. Desinstalar
 
@@ -212,6 +227,15 @@ Por omisión busca el runtime Win64 de nrsc5 en una carpeta hermana, `..\FM-DX-W
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build.ps1 -Nrsc5Runtime "C:\Ruta\A\nrsc5"
+```
+
+La `libnrsc5.dll` no se toma de ese runtime. El plugin lleva la suya, compilada con
+`native\patches\nrsc5-sidebands.patch` para poder apagar una banda lateral. Compílela una vez antes
+del paquete; sin ella `Build.ps1` se detiene. Usa el MSYS2 y la faad2 que deja la compilación de
+FM-DX-Windows-Portable, sin escribir en esa carpeta:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\native\Build-Libnrsc5.ps1
 ```
 
 Para instalar directamente lo recién compilado:

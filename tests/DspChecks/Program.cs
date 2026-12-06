@@ -79,6 +79,69 @@ foreach (var rate in rates)
 }
 Console.WriteLine($"[OK] Resampler vs Dev 3.3.5; max absolute error {maxPreviousError:E3}; FMA={System.Runtime.Intrinsics.X86.Fma.IsSupported}.");
 
+// The planar history, the padded bank rows and the single position conversion against the
+// 4.0.0 resampler, through the interleaved entry point.
+var random400 = new Random(400);
+double max400Error = 0;
+foreach (var rate in rates)
+{
+    var actual = new PolyphaseResampler();
+    var previous = new Resampler400();
+    float[] a = [], b = [];
+    for (var block = 0; block < 60; block++)
+    {
+        if (block == 25) { actual.Reset(); previous.Reset(); }
+        var configuredRate = block < 45 ? rate : 768000;
+        actual.Configure(configuredRate, outputRate);
+        previous.Configure(configuredRate, outputRate);
+        var count = (block % 5) switch { 0 => 1, 1 => 33, 2 => 7, _ => random400.Next(100, 32769) };
+        var na = actual.Process(input, count, ref a);
+        var nb = previous.Process(input, count, ref b);
+        Require(na == nb, $"Output count vs 4.0.0 at {rate}");
+        for (var i = 0; i < na * 2; i++)
+        {
+            var error = Math.Abs(a[i] - b[i]);
+            max400Error = Math.Max(max400Error, error);
+            Require(error < 2e-6, $"Filter error vs 4.0.0 at {rate}: {error}");
+        }
+    }
+}
+Console.WriteLine($"[OK] Resampler vs Dev 4.0.0; max absolute error {max400Error:E3}.");
+
+// The decoder thread's whole chain, mixer writing into the resampler's history, against
+// the 4.0.0 mixer and resampler run one after the other as DecodeBlock used to.
+double maxChainError = 0;
+foreach (var rate in rates)
+{
+    var resampler = new PolyphaseResampler();
+    var chainMixer = new IqMixer();
+    var previousResampler = new Resampler400();
+    var previousMixer = new Mixer400();
+    var previousMixed = new float[input.Length];
+    float[] a = [], b = [];
+    for (var block = 0; block < 60; block++)
+    {
+        if (block == 20) { resampler.Reset(); chainMixer.Reset(); previousResampler.Reset(); previousMixer.Reset(); }
+        var offset = block < 40 ? 157321.125 : block < 50 ? 0 : -98765.5;
+        resampler.Configure(rate, outputRate);
+        previousResampler.Configure(rate, outputRate);
+        var count = (block % 5) switch { 0 => 1, 1 => 17, 2 => 63, _ => random400.Next(100, 32769) };
+        resampler.PrepareInput(count, out var real, out var imag);
+        chainMixer.Process(input.AsSpan(0, count * 2), real, imag, offset, rate);
+        var na = resampler.ProcessPrepared(count, ref a);
+        previousMixer.Process(input.AsSpan(0, count * 2), previousMixed, offset, rate);
+        var nb = previousResampler.Process(previousMixed, count, ref b);
+        Require(na == nb, $"Chain output count vs 4.0.0 at {rate}");
+        for (var i = 0; i < na * 2; i++)
+        {
+            var error = Math.Abs(a[i] - b[i]);
+            maxChainError = Math.Max(maxChainError, error);
+            Require(error < 2e-6, $"Chain error vs 4.0.0 at {rate}: {error}");
+        }
+    }
+}
+Console.WriteLine($"[OK] Mixer into resampler vs Dev 4.0.0 mixer then resampler; max absolute error {maxChainError:E3}.");
+
 // Check sample continuity independently of the original implementation's block handling.
 foreach (var rate in rates)
 {
@@ -101,28 +164,40 @@ Console.WriteLine("[OK] Block continuity, sideband gain and anti-alias rejection
 
 var mixer = new IqMixer();
 var referenceMixer = new ReferenceMixer();
-var mixed = new float[input.Length];
+var mixer400 = new Mixer400();
+var mixedReal = new float[input.Length / 2];
+var mixedImag = new float[input.Length / 2];
 var mixedReference = new float[input.Length];
-double maxMixerError = 0;
+var mixed400 = new float[input.Length];
+var mixerRandom = new Random(8);
+double maxMixerError = 0, maxMixer400Error = 0;
 for (var block = 0; block < 400; block++)
 {
     var offset = block < 100 ? 157321.125 : block < 200 ? 0 : -210123.75;
     var rate = block < 250 ? 912000 : 2400000;
-    if (block == 300) { mixer.Reset(); referenceMixer.Reset(); }
-    var count = block % 2 == 0 ? input.Length : 274;
-    mixer.Process(input.AsSpan(0, count), mixed, offset, rate);
+    if (block == 300) { mixer.Reset(); referenceMixer.Reset(); mixer400.Reset(); }
+    // Whole groups of eight, ragged tails, and blocks shorter than one group.
+    var count = (block % 4) switch { 0 => input.Length, 1 => 274, 2 => 14, _ => 2 * mixerRandom.Next(1, 4097) };
+    mixer.Process(input.AsSpan(0, count), mixedReal, mixedImag, offset, rate);
     referenceMixer.Process(input.AsSpan(0, count), mixedReference, offset, rate);
-    for (var i = 0; i < count; i++)
+    mixer400.Process(input.AsSpan(0, count), mixed400, offset, rate);
+    for (var i = 0; i < count / 2; i++)
     {
-        var error = Math.Abs(mixed[i] - mixedReference[i]);
+        var error = Math.Max(Math.Abs(mixedReal[i] - mixedReference[i * 2]), Math.Abs(mixedImag[i] - mixedReference[i * 2 + 1]));
         maxMixerError = Math.Max(maxMixerError, error);
         Require(error < 2e-6, $"Mixer error {error}");
+        var error400 = Math.Max(Math.Abs(mixedReal[i] - mixed400[i * 2]), Math.Abs(mixedImag[i] - mixed400[i * 2 + 1]));
+        maxMixer400Error = Math.Max(maxMixer400Error, error400);
+        Require(error400 < 1e-6, $"Mixer error vs 4.0.0 {error400}");
     }
 }
 mixer.Reset();
-mixer.Process(input, mixed, 0, 912000);
-Require(input.AsSpan().SequenceEqual(mixed), "Unity oscillator bypass");
-Console.WriteLine($"[OK] Mixer phase across blocks, recenter, rate changes and reset; max error {maxMixerError:E3}.");
+mixer.Process(input, mixedReal, mixedImag, 0, 912000);
+var unity = true;
+for (var i = 0; i < input.Length / 2; i++) unity &= mixedReal[i] == input[i * 2] && mixedImag[i] == input[i * 2 + 1];
+Require(unity, "Unity oscillator bypass");
+Console.WriteLine($"[OK] Mixer phase across blocks, recenter, rate changes and reset; max error {maxMixerError:E3}, " +
+                  $"vs Dev 4.0.0 {maxMixer400Error:E3}.");
 
 var ring = new PcmRingBuffer(2048);
 var expected = new Queue<short>();
@@ -162,12 +237,14 @@ for (var i = 0; i < 4; i++)
 var before = GC.GetAllocatedBytesForCurrentThread();
 for (var i = 0; i < 50; i++)
 {
-    // The full per-block path of 4.0.0: queue on SDR#'s side, mix and resample on the decoder's.
+    // The full per-block path: queue on SDR#'s side, then the decoder's mixer writing into
+    // the resampler's history, exactly as DecodeBlock does.
     iqQueue.TryEnqueue(input, 912000, 100000, 0);
     iqQueue.TryDequeue(0, out var block);
-    mixer.Process(block.Buffer.AsSpan(0, block.Floats), mixed, 100000, 912000);
+    allocationFilter.PrepareInput(block.Floats / 2, out var blockReal, out var blockImag);
+    mixer.Process(block.Buffer.AsSpan(0, block.Floats), blockReal, blockImag, 100000, 912000);
     iqQueue.Return(block.Buffer);
-    allocationFilter.Process(mixed, input.Length / 2, ref allocationOutput);
+    allocationFilter.ProcessPrepared(block.Floats / 2, ref allocationOutput);
     ring.Write(pcmInput);
 }
 var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
@@ -184,25 +261,58 @@ if (args.Contains("--benchmark"))
     foreach (var rate in rates)
     {
         var current = new PolyphaseResampler();
+        var dev400Filter = new Resampler400();
         var previous = new Resampler335();
         var original = new ReferenceResampler();
         current.Configure(rate, outputRate);
+        dev400Filter.Configure(rate, outputRate);
         previous.Configure(rate, outputRate);
         original.Configure(rate, outputRate);
-        float[] currentOutput = [], previousOutput = [], originalOutput = [];
+        float[] currentOutput = [], dev400Output = [], previousOutput = [], originalOutput = [];
         var now = Measure(() => current.Process(input, input.Length / 2, ref currentOutput));
+        var dev400 = Measure(() => dev400Filter.Process(input, input.Length / 2, ref dev400Output));
         var dev335 = Measure(() => previous.Process(input, input.Length / 2, ref previousOutput));
         var dev334 = Measure(() => original.Process(input, input.Length / 2, ref originalOutput));
         var signalMs = input.Length / 2 / rate * 1000;
-        Console.WriteLine($"Resampler {rate / 1000,6:F1} kS/s: 3.3.4 {dev334:F3}  3.3.5 {dev335:F3}  4.0.0 {now:F3} ms/block " +
-                          $"| {dev335 / now:F2}x vs 3.3.5 | load {dev335 / signalMs * 100:F2}% -> {now / signalMs * 100:F2}% of a core");
+        Console.WriteLine($"Resampler {rate / 1000,6:F1} kS/s: 3.3.4 {dev334:F3}  3.3.5 {dev335:F3}  4.0.0 {dev400:F3}  now {now:F3} ms/block " +
+                          $"| {dev400 / now:F2}x vs 4.0.0 | load {dev400 / signalMs * 100:F2}% -> {now / signalMs * 100:F2}% of a core");
     }
     foreach (var offset in new double[] { 0, 157321.125 })
     {
-        mixer.Reset(); referenceMixer.Reset();
-        var fast = Measure(() => mixer.Process(input, mixed, offset, 912000));
+        mixer.Reset(); referenceMixer.Reset(); mixer400.Reset();
+        var fast = Measure(() => mixer.Process(input, mixedReal, mixedImag, offset, 912000));
+        var dev400 = Measure(() => mixer400.Process(input, mixed400, offset, 912000));
         var slow = Measure(() => referenceMixer.Process(input, mixedReference, offset, 912000));
-        Console.WriteLine($"Mixer {offset:F1} Hz: original {slow:F3} ms/block, optimized {fast:F3} ms/block, {slow / fast:F2}x");
+        Console.WriteLine($"Mixer {offset:F1} Hz: 3.3.4 {slow:F3}  4.0.0 {dev400:F3}  now {fast:F3} ms/block | {dev400 / fast:F2}x vs 4.0.0");
+    }
+    // What DecodeBlock costs per block before libnrsc5: 4.0.0 mixed into a scratch buffer and
+    // the resampler copied it into its history; now the mixer writes into the history itself.
+    foreach (var rate in rates)
+    {
+        const double offset = 157321.125;
+        var complexCount = input.Length / 2;
+        var currentFilter = new PolyphaseResampler();
+        var currentMixer = new IqMixer();
+        var dev400Filter = new Resampler400();
+        var dev400Mixer = new Mixer400();
+        currentFilter.Configure(rate, outputRate);
+        dev400Filter.Configure(rate, outputRate);
+        var scratch = new float[input.Length];
+        float[] currentOutput = [], dev400Output = [];
+        var now = Measure(() =>
+        {
+            currentFilter.PrepareInput(complexCount, out var real, out var imag);
+            currentMixer.Process(input, real, imag, offset, rate);
+            currentFilter.ProcessPrepared(complexCount, ref currentOutput);
+        });
+        var dev400 = Measure(() =>
+        {
+            dev400Mixer.Process(input, scratch, offset, rate);
+            dev400Filter.Process(scratch, complexCount, ref dev400Output);
+        });
+        var signalMs = complexCount / rate * 1000;
+        Console.WriteLine($"Mix+resample {rate / 1000,6:F1} kS/s: 4.0.0 {dev400:F3}  now {now:F3} ms/block | {dev400 / now:F2}x " +
+                          $"| load {dev400 / signalMs * 100:F2}% -> {now / signalMs * 100:F2}% of a core");
     }
 }
 

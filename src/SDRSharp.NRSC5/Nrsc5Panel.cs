@@ -40,7 +40,18 @@ internal sealed class Nrsc5Panel : UserControl
 
     private static readonly Color SurroundOn = Color.FromArgb(17, 71, 69);
 
+    private const string SidebandHelp =
+        "Turn off the sideband a foreign station on the adjacent channel is covering (tropo, E-skip). " +
+        "HD1 keeps playing from the other one; HD2/HD3 carried in the extended partitions need both. " +
+        "Both come back when you tune another station.";
+    private const string SidebandUnsupported =
+        "This libnrsc5.dll cannot switch sidebands off; install the one shipped with this plugin.";
+
+    private readonly ISharpControl _control;
     private readonly Nrsc5Engine _engine;
+    private readonly CheckBox _lowerSideband = NewCheckBox("Lower sideband", true);
+    private readonly CheckBox _upperSideband = NewCheckBox("Upper sideband", true);
+    private bool _syncingSidebands;
     private readonly Button _surround = NewFlatButton("Surround");
     private readonly Button _trafficButton = NewFlatButton("Traffic map");
     private readonly Button _weatherButton = NewFlatButton("Weather map");
@@ -96,7 +107,7 @@ internal sealed class Nrsc5Panel : UserControl
 
     public Nrsc5Panel(ISharpControl control, Nrsc5Engine engine)
     {
-        _ = control;
+        _control = control;
         _engine = engine;
         AutoScroll = false;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -116,7 +127,7 @@ internal sealed class Nrsc5Panel : UserControl
             Dock = DockStyle.Fill,
             AutoSize = false,
             ColumnCount = 1,
-            RowCount = 14,
+            RowCount = 15,
             GrowStyle = TableLayoutPanelGrowStyle.FixedSize,
             BackColor = Background,
             Margin = Padding.Empty,
@@ -139,6 +150,7 @@ internal sealed class Nrsc5Panel : UserControl
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 54));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 112));
 
@@ -153,9 +165,10 @@ internal sealed class Nrsc5Panel : UserControl
         root.Controls.Add(BuildChannelSelector(), 0, 8);
         root.Controls.Add(BuildSectionLabel("SIGNAL ANALYSIS"), 0, 9);
         root.Controls.Add(BuildMetrics(), 0, 10);
-        root.Controls.Add(_iqInfo, 0, 11);
-        root.Controls.Add(_bufferState, 0, 12);
-        root.Controls.Add(BuildControls(), 0, 13);
+        root.Controls.Add(BuildSidebandRow(), 0, 11);
+        root.Controls.Add(_iqInfo, 0, 12);
+        root.Controls.Add(_bufferState, 0, 13);
+        root.Controls.Add(BuildControls(), 0, 14);
         Controls.Add(root);
 
         _artwork.Paint += ArtworkOnPaint;
@@ -168,6 +181,10 @@ internal sealed class Nrsc5Panel : UserControl
             _bufferSeconds.Enabled = _useBuffer.Checked;
         };
         _bufferSeconds.ValueChanged += (_, _) => _engine.BufferSeconds = (double)_bufferSeconds.Value;
+        _lowerSideband.CheckedChanged += (_, _) => SidebandBoxChanged(_lowerSideband);
+        _upperSideband.CheckedChanged += (_, _) => SidebandBoxChanged(_upperSideband);
+        _engine.Sidebands.Changed += EngineOnSidebandsChanged;
+        ShowSidebands();
         _surround.Click += (_, _) =>
         {
             _engine.SurroundEnabled = !_engine.SurroundEnabled;
@@ -189,6 +206,7 @@ internal sealed class Nrsc5Panel : UserControl
         if (disposing)
         {
             _engine.StatusChanged -= EngineOnStatusChanged;
+            _engine.Sidebands.Changed -= EngineOnSidebandsChanged;
             _engine.StationFactsChanged -= EngineOnStationFactsChanged;
             _engine.HereDataChanged -= EngineOnHereDataChanged;
             _maps?.Dispose();
@@ -390,6 +408,82 @@ internal sealed class Nrsc5Panel : UserControl
     /// The six signal cards. Laid out as a percentage grid so they grow with the panel rather
     /// than clipping, which is what lets the same panel work docked and floating.
     /// </summary>
+    /// <summary>
+    /// The two sideband boxes, right under the metrics so the MER that tells which side is
+    /// being covered sits just above them. The spectrum lights the same sidebands in green.
+    /// </summary>
+    private Control BuildSidebandRow()
+    {
+        var row = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Background,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        foreach (var box in new[] { _lowerSideband, _upperSideband })
+        {
+            box.BackColor = Background;
+            box.Margin = new Padding(3, 1, 3, 0);
+            box.Anchor = AnchorStyles.Left;
+        }
+        row.Controls.Add(_lowerSideband, 0, 0);
+        row.Controls.Add(_upperSideband, 1, 0);
+
+        var supported = Nrsc5Native.SupportsSidebandSelection;
+        _lowerSideband.Enabled = supported;
+        _upperSideband.Enabled = supported;
+        // A disabled box shows no tooltip of its own, so the row carries the explanation too.
+        var help = supported ? SidebandHelp : SidebandUnsupported;
+        _tips.SetToolTip(row, help);
+        _tips.SetToolTip(_lowerSideband, help);
+        _tips.SetToolTip(_upperSideband, help);
+        return row;
+    }
+
+    /// <summary>
+    /// A box was clicked. At least one sideband has to stay on, so a click that would switch
+    /// off the last one is undone rather than passed to the decoder.
+    /// </summary>
+    private void SidebandBoxChanged(CheckBox box)
+    {
+        if (_syncingSidebands) return;
+        if (_engine.Sidebands.TrySet(_lowerSideband.Checked, _upperSideband.Checked)) return;
+        _syncingSidebands = true;
+        box.Checked = true;
+        _syncingSidebands = false;
+    }
+
+    /// <summary>
+    /// The choice changed, from a click or because another station was tuned (then on the
+    /// thread that reported the frequency). Mirrors it in the boxes and repaints the spectrum.
+    /// </summary>
+    private void EngineOnSidebandsChanged()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(new Action(EngineOnSidebandsChanged));
+            return;
+        }
+
+        ShowSidebands();
+        _control.InvalidateSpectrumGraphics();
+    }
+
+    private void ShowSidebands()
+    {
+        _syncingSidebands = true;
+        _lowerSideband.Checked = _engine.Sidebands.Lower;
+        _upperSideband.Checked = _engine.Sidebands.Upper;
+        _syncingSidebands = false;
+    }
+
     private Control BuildMetrics()
     {
         var grid = new TableLayoutPanel
@@ -586,7 +680,13 @@ internal sealed class Nrsc5Panel : UserControl
         _dbm.SetValue($"{status.EstimatedDbm:0.0} dBm");
         _snr.SetValue(status.Synced ? $"{status.SnrDb:0.0} dB" : "-- dB");
         _bitrate.SetValue(status.BitrateKbps > 0 ? $"{status.BitrateKbps:0.0} kb/s" : "-- kb/s");
-        _mer.SetValue(status.Synced ? $"{status.MerLower:0.0} / {status.MerUpper:0.0} dB" : "-- / -- dB");
+        // L / U in RF terms, like the boxes; a switched-off sideband's MER in brackets.
+        var selectable = Nrsc5Native.SupportsSidebandSelection;
+        _mer.SetValue(status.Synced
+            ? SidebandSelection.MerCardText(status.MerLower, status.MerUpper,
+                lowerOn: !selectable || _engine.Sidebands.Lower, upperOn: !selectable || _engine.Sidebands.Upper,
+                System.Globalization.CultureInfo.CurrentCulture)
+            : "-- / -- dB");
         _ber.SetValue(status.Synced ? status.Ber.ToString("0.0000") : "--");
         _iqInfo.Text = $"IQ {status.InputRate / 1000:0.0} kS/s   ·   VFO {status.OffsetHz / 1000:+0.0;-0.0;0.0} kHz   ·   PEAK {status.PeakDbfs:0.0} dBFS";
         // What decoding costs, measured rather than assumed, in the tooltip: the line itself

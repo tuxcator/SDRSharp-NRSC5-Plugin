@@ -16,15 +16,19 @@ internal static class Nrsc5Native
 
         // Keep native DLLs outside Plugins: SDR# recursively inspects that tree
         // and would try to load native dependencies as managed plugins.
-        var runtimeDir = Path.Combine(AppContext.BaseDirectory, "NRSC5Runtime");
-        if (Directory.Exists(runtimeDir)) AddDllDirectory(runtimeDir);
+        if (Directory.Exists(RuntimeDirectory)) AddDllDirectory(RuntimeDirectory);
 
         NativeLibrary.SetDllImportResolver(typeof(Nrsc5Native).Assembly, (name, assembly, path) =>
-        {
-            if (!name.Equals("libnrsc5", StringComparison.OrdinalIgnoreCase)) return IntPtr.Zero;
-            var fullPath = Path.Combine(runtimeDir, "libnrsc5.dll");
-            return File.Exists(fullPath) ? NativeLibrary.Load(fullPath) : IntPtr.Zero;
-        });
+            name.Equals("libnrsc5", StringComparison.OrdinalIgnoreCase) ? LoadRuntimeLibnrsc5() : IntPtr.Zero);
+    }
+
+    private static string RuntimeDirectory => Path.Combine(AppContext.BaseDirectory, "NRSC5Runtime");
+
+    /// <summary>The libnrsc5.dll in NRSC5Runtime, or zero to let the default search find one.</summary>
+    private static IntPtr LoadRuntimeLibnrsc5()
+    {
+        var fullPath = Path.Combine(RuntimeDirectory, "libnrsc5.dll");
+        return File.Exists(fullPath) ? NativeLibrary.Load(fullPath) : IntPtr.Zero;
     }
 
     [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -50,6 +54,40 @@ internal static class Nrsc5Native
 
     [DllImport("libnrsc5", CallingConvention = CallingConvention.Cdecl)]
     internal static extern unsafe int nrsc5_pipe_samples_cf32(IntPtr state, float* samples, uint length);
+
+    // Only in the libnrsc5.dll shipped with this plugin (native\patches\nrsc5-sidebands.patch).
+    // Arguments are in NRSC-5 terms; translate with SidebandSelection.ToNative.
+    [DllImport("libnrsc5", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int nrsc5_set_sidebands(IntPtr state, int lower, int upper);
+
+    // Must look where the DllImports look. NativeLibrary.TryLoad(name, assembly, …) skips the
+    // resolver above, so in SDR# it never found the DLL in NRSC5Runtime and the boxes stayed
+    // disabled; the default search is only the fallback, as it is for the DllImports.
+    private static readonly Lazy<bool> SidebandExport = new(() => HasSidebandExport(LoadRuntimeLibnrsc5));
+
+    // The panel asks while it is being built. A libnrsc5 that does not load (SDR# x86, a missing
+    // libfftw3f) answers "no" here, so the panel still opens and Start() reports the load error as
+    // it always has; a Lazy would otherwise cache the exception and rethrow it on every question.
+    internal static bool HasSidebandExport(Func<IntPtr> loadRuntime)
+    {
+        try
+        {
+            var module = loadRuntime();
+            if (module == IntPtr.Zero && !NativeLibrary.TryLoad("libnrsc5", typeof(Nrsc5Native).Assembly, null, out module))
+                return false;
+            return NativeLibrary.TryGetExport(module, "nrsc5_set_sidebands", out _);
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or DllNotFoundException or IOException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// True when the loaded libnrsc5.dll can switch a sideband off. A stock or older DLL cannot,
+    /// and calling the function there would throw EntryPointNotFoundException.
+    /// </summary>
+    internal static bool SupportsSidebandSelection => SidebandExport.Value;
 }
 
 internal enum Nrsc5Event
