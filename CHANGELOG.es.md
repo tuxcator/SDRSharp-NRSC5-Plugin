@@ -2,6 +2,20 @@
 
 *[English version](CHANGELOG.md)*
 
+## Sin publicar — después de la compilación de desarrollo 4.0.0
+
+- **Mezclador y remuestreador unas cuatro veces más rápidos.** Lo que el hilo
+  `NRSC-5 decoder` hace antes de `libnrsc5` pasa de 1,54 ms a 0,35 ms por bloque a
+  912 kS/s (4,4×), y de 4,3 % a 1,0 % de un núcleo; entre 4,1× y 4,8× de 744 kS/s a
+  1,2 MS/s. El remuestreador guarda I y Q en planos separados en vez de intercalados, así
+  que su producto escalar ya no necesita permutaciones; las filas del banco se rellenan
+  con ceros hasta múltiplos de ocho taps; y una sola conversión de la posición da el
+  índice y la fase, que antes costaban tres conversiones saturantes de .NET 9. El
+  mezclador avanza el oscilador de ocho en ocho muestras con vectores y escribe
+  directamente en el historial del remuestreador, sin búfer intermedio ni copia. Error
+  máximo frente a la 4.0.0: 3,6·10⁻⁷; sin intrínsecos, el remuestreador coincide bit a
+  bit. Todavía sin medir en vivo. [Mediciones](docs/RENDIMIENTO.md).
+
 ## Sin publicar — compilación de desarrollo 4.0.0
 
 - **La decodificación HD sale del hilo de SDR#.** En modo *pipe*, `libnrsc5` decodifica

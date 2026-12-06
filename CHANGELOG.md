@@ -2,6 +2,20 @@
 
 *[Versión en español](CHANGELOG.es.md)*
 
+## Unreleased — after development build 4.0.0
+
+- **Mixer and resampler about four times faster.** What the `NRSC-5 decoder` thread does
+  before `libnrsc5` drops from 1.54 ms to 0.35 ms per block at 912 kS/s (4.4×), and from
+  4.3% to 1.0% of a core; between 4.1× and 4.8× from 744 kS/s to 1.2 MS/s. The resampler
+  keeps I and Q in separate planes instead of interleaved, so its dot product no longer
+  needs permutes; bank rows are zero-padded to whole multiples of eight taps; and a single
+  conversion of the position yields both the input index and the phase, which used to
+  take three saturating .NET 9 conversions. The mixer advances its oscillator eight
+  samples at a time with vectors and writes straight into the resampler's history, with no
+  scratch buffer and no copy. Maximum error against 4.0.0: 3.6·10⁻⁷; without hardware
+  intrinsics the resampler matches bit for bit. Not yet measured live.
+  [Measurements (Spanish)](docs/RENDIMIENTO.md).
+
 ## Unreleased — development build 4.0.0
 
 - **HD decoding leaves SDR#'s thread.** In pipe mode `libnrsc5` decodes inside

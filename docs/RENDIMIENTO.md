@@ -1,5 +1,90 @@
 # Rendimiento
 
+## Mezclador y remuestreador (sin publicar, sobre la 4.0.0)
+
+La 4.0.0 sacó la decodificación del hilo de SDR#. Esta ronda abarata lo que el hilo
+`NRSC-5 decoder` hace antes de `libnrsc5`: centrar el VFO y remuestrear a 744 187,5 S/s.
+
+### Qué cambia
+
+- **Historial por planos.** El remuestreador guardaba el IQ intercalado (I, Q, I, Q…) y
+  cada ocho taps necesitaba dos permutaciones entre carriles para repartir los
+  coeficientes sobre los pares I/Q. Ahora guarda un plano de I y otro de Q: cada ocho
+  taps son una carga del coeficiente y dos FMA contra cargas simples. El bucle interno
+  pasa de unas 15 instrucciones de máquina a 9.
+- **Filas del banco rellenadas a múltiplos de ocho.** Con 34 taps (768 kS/s) sobraba una
+  cola de dos taps que se armaba con tres `vinsertps`. Los taps de relleno valen cero y la
+  cola desaparece. Las muestras que esos ceros alcanzan más allá de la última se ponen a
+  cero, para que un infinito viejo no se convierta en NaN.
+- **Una conversión por muestra en vez de tres.** Desde .NET 9 cada conversión de double a
+  entero satura y cuesta unas diez instrucciones, y la 4.0.0 hacía tres por muestra de
+  salida (Floor, índice, fase). `position * 512` es exacto y nunca negativo, así que una
+  sola truncación da el índice en los bits altos y la fase en los nueve bajos, idénticos
+  bit a bit: con los intrínsecos desactivados, la salida coincide con error 0 con la
+  3.3.4, la 3.3.5 y la 4.0.0.
+- **El mezclador escribe dentro del remuestreador.** Antes mezclaba en un búfer intermedio
+  que el remuestreador copiaba a su historial. Ahora `PrepareInput` entrega el final del
+  historial, el mezclador escribe ahí los dos planos y `ProcessPrepared` filtra. Un bloque
+  se lee una vez y se escribe una vez.
+- **Oscilador por grupos de ocho.** El fasor avanzaba muestra a muestra, con una
+  multiplicación compleja en double que ningún vector podía compartir. Ahora los ocho
+  fasores de un grupo son el fasor inicial por una tabla de nueve rotaciones, todo en
+  double y redondeado a float una sola vez, y el producto con la señal se hace de ocho en
+  ocho. La fase sigue continua entre bloques, recentrados y reinicios.
+
+### Medición
+
+`tests\DspChecks --benchmark`: mismo proceso, mediana de cinco lotes, bloques de 32 768
+muestras complejas, Intel Core i5-10310U (AVX2 y FMA), .NET 9.0.18, con SDR# cerrado. La
+columna 4.0.0 es una copia literal del código anterior (`Resampler400.cs`,
+`Mixer400.cs`) medida en la misma corrida que el actual.
+
+Lo que `DecodeBlock` hace por bloque antes de `libnrsc5`, con el VFO desplazado
+157 321 Hz:
+
+| Entrada | 4.0.0 | Actual | Aceleración | Carga 4.0.0 → actual |
+|---|---:|---:|---:|---:|
+| 744,2 kS/s | 1,779 ms | 0,371 ms | 4,79× | 4,04 % → 0,84 % |
+| 768 kS/s | 2,001 ms | 0,480 ms | 4,17× | 4,69 % → 1,12 % |
+| 912 kS/s | 1,540 ms | 0,354 ms | 4,35× | 4,29 % → 0,99 % |
+| 1 024 kS/s | 1,422 ms | 0,318 ms | 4,47× | 4,44 % → 0,99 % |
+| 1 200 kS/s | 1,199 ms | 0,295 ms | 4,06× | 4,39 % → 1,08 % |
+| 2 400 kS/s | 0,781 ms | 0,241 ms | 3,23× | 5,72 % → 1,77 % |
+| 4 800 kS/s | 0,552 ms | 0,197 ms | 2,81× | 8,09 % → 2,88 % |
+
+Por etapa, en la misma corrida:
+
+| Etapa | 4.0.0 | Actual | Aceleración |
+|---|---:|---:|---:|
+| Remuestreador solo, 912 kS/s | 1,283 ms | 0,295 ms | 4,35× |
+| Mezclador, desplazamiento 157 321 Hz | 0,154 ms | 0,029 ms | 5,24× |
+| Mezclador, desplazamiento y fase cero | 0,014 ms | 0,027 ms | 0,53× |
+
+El último caso pierde a solas: en la 4.0.0 era una copia de memoria, y ahora separa I y Q.
+En la cadena no se paga, porque esa separación ocupa el lugar de la copia que el
+remuestreador hacía a su historial.
+
+Este portátil varía mucho entre corridas por la frecuencia del procesador. En cuatro
+corridas, la cadena a 744–912 kS/s salió entre 2,8× y 6,3× más rápida, salvo una medición
+aislada de 1,75× a 768 kS/s que no se repitió en las otras tres.
+
+### Verificación
+
+- Frente a la 4.0.0, error absoluto máximo: remuestreador 2,4·10⁻⁷, mezclador 1,2·10⁻⁷ y
+  cadena completa 3,6·10⁻⁷, con bloques de 1, 7, 17, 33 y 63 muestras, colas de grupo,
+  reinicios, cambios de tasa y de desplazamiento. Sin intrínsecos, el remuestreador
+  coincide con error 0 con las tres versiones anteriores.
+- Siguen pasando las pruebas de continuidad, ganancia de las bandas laterales, rechazo
+  antialias, puenteo exacto del oscilador en fase cero y cero asignaciones en régimen
+  permanente, ahora sobre la ruta fusionada que usa `DecodeBlock`.
+- `tests\Test-Project.ps1` y `tests\NativeSmoke` pasan.
+
+No se ha medido todavía en vivo con SDR# y el Airspy HF+. Por la tabla de la 4.0.0 que
+sigue, el hilo `NRSC-5 decoder` debería bajar unos tres puntos de núcleo a 912 kS/s, pero
+es una estimación hasta comprobarla, igual que MER, BER y tiempo de enganche.
+
+---
+
 ## Dev 4.0.0
 
 La 4.0.0 cambia **dónde** se decodifica, no solo lo rápido que corre cada etapa.

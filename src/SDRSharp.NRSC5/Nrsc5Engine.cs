@@ -129,7 +129,6 @@ internal sealed class Nrsc5Engine : IDisposable
     private double _outputSampleRate;
     private double _tuningOffset;
     private readonly IqMixer _mixer = new();
-    private float[] _mixed = new float[65536];
     private float[] _iqOutput = new float[65536];
     private bool _haveAudioPair;
     private float _audioLeftA, _audioRightA, _audioLeftB, _audioRightB;
@@ -502,9 +501,11 @@ internal sealed class Nrsc5Engine : IDisposable
             // for the new frequency, and this IQ would only smear the old one into it.
             if (block.Generation != _iqGeneration) return;
             _resampler.Configure(block.Rate, Nrsc5Native.NativeFmSampleRate);
-            EnsureCapacity(ref _mixed, block.Floats);
-            _mixer.Process(new ReadOnlySpan<float>(block.Buffer, 0, block.Floats), _mixed, block.Offset, block.Rate);
-            produced = _resampler.Process(_mixed, complexCount, ref _iqOutput);
+            // The mixer writes straight into the end of the resampler's filter history, so
+            // the block is read once and written once before filtering, with no copy between.
+            _resampler.PrepareInput(complexCount, out var real, out var imag);
+            _mixer.Process(new ReadOnlySpan<float>(block.Buffer, 0, block.Floats), real, imag, block.Offset, block.Rate);
+            produced = _resampler.ProcessPrepared(complexCount, ref _iqOutput);
         }
 
         if (produced > 0)
@@ -1803,11 +1804,6 @@ internal sealed class Nrsc5Engine : IDisposable
             _bitrateBytes = 0;
             _bitrateStartedTicks = Stopwatch.GetTimestamp();
         }
-    }
-
-    private static void EnsureCapacity(ref float[] buffer, int length)
-    {
-        if (buffer.Length < length) Array.Resize(ref buffer, Math.Max(length, buffer.Length * 2));
     }
 
     private static long ReadNativeSize(IntPtr pointer, int offset) =>
