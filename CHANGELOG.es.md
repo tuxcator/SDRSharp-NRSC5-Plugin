@@ -2,7 +2,7 @@
 
 *[English version](CHANGELOG.md)*
 
-## Sin publicar — después de la compilación de desarrollo 4.0.0
+## Sin publicar — compilación de desarrollo 4.1.0
 
 - **Apagar una banda lateral HD cuando una emisora extranjera la tapa.** Con tropo o
   E-skip, una FM lejana en el canal adyacente (±200 kHz) puede cubrir una de las dos

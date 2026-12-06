@@ -2,7 +2,7 @@
 
 *[Versión en español](CHANGELOG.es.md)*
 
-## Unreleased — after development build 4.0.0
+## Unreleased — development build 4.1.0
 
 - **Switch off an HD sideband when a foreign station covers it.** During tropo or E-skip,
   a distant FM station on the adjacent channel (±200 kHz) can cover one of the two

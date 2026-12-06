@@ -1,6 +1,6 @@
 # Rendimiento
 
-## Mezclador y remuestreador (sin publicar, sobre la 4.0.0)
+## Dev 4.1.0: mezclador y remuestreador
 
 La 4.0.0 sacó la decodificación del hilo de SDR#. Esta ronda abarata lo que el hilo
 `NRSC-5 decoder` hace antes de `libnrsc5`: centrar el VFO y remuestrear a 744 187,5 S/s.
