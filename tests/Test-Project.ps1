@@ -24,6 +24,10 @@ $required = @(
     'src\SDRSharp.NRSC5\IqBlockQueue.cs',
     'src\SDRSharp.NRSC5\TrackPresentation.cs',
     'src\SDRSharp.NRSC5\MetadataTrace.cs',
+    'src\SDRSharp.NRSC5\SidebandSelection.cs',
+    'src\SDRSharp.NRSC5\SidebandOverlay.cs',
+    'src\SDRSharp.NRSC5\SidebandOverlay.Geometry.cs',
+    'native\patches\nrsc5-sidebands.patch',
     'scripts\Get-Dependencies.ps1',
     'scripts\Build.ps1',
     'scripts\Install.ps1'
@@ -92,6 +96,53 @@ $processIq = [regex]::Match($engine, 'public unsafe void ProcessIq[\s\S]*?\r?\n 
 if (-not $processIq) { throw 'No se pudo aislar ProcessIq para revisarlo.' }
 if ($processIq -match 'nrsc5_pipe_samples_cf32|_resampler\.Process|_mixer\.Process') {
     throw 'ProcessIq corre en el hilo de SDR#: solo debe encolar el bloque, no mezclar, remuestrear ni decodificar.'
+}
+
+# Bandas laterales: las zonas verdes se pintan en el fondo del espectro, y la eleccion llega a
+# libnrsc5 solo desde el hilo del decodificador, con la sesion viva y bajo _sessionGate.
+foreach ($token in 'SpectrumAnalyzerBackgroundCustomPaint','SidebandSelection','SupportsSidebandSelection',
+    'MarkSessionRestarted','OnStationChanged','InvalidateSpectrumGraphics','Lower sideband','Upper sideband') {
+    if ($source -notmatch [regex]::Escape($token)) { throw "Falta integracion de bandas laterales: $token" }
+}
+if ($processIq -match 'nrsc5_set_sidebands|ApplySidebands') {
+    throw 'ProcessIq no debe tocar libnrsc5: la eleccion de banda se aplica en el hilo del decodificador.'
+}
+if ($engine -notmatch 'lock \(_sessionGate\)\s*\{\s*if \(_session != IntPtr\.Zero\)\s*\{\s*ApplySidebands\(\);') {
+    throw 'ApplySidebands debe llamarse dentro de lock (_sessionGate) y con la sesion abierta, antes de entregar las muestras.'
+}
+# El motor debe conocer la frecuencia de arranque: si no, el primer cambio de emisora cuenta
+# como "primera sintonia" y una banda apagada sigue apagada en la emisora nueva.
+$plugin = Get-Content -Raw -LiteralPath (Join-Path $root 'src\SDRSharp.NRSC5\Nrsc5Plugin.cs')
+$initialize = [regex]::Match($plugin, 'public void Initialize\(ISharpControl control\)[\s\S]*?\r?\n    \}').Value
+if ($initialize -notmatch '_engine\.SetInitialFrequency\(control\.Frequency\)') {
+    throw 'Initialize debe pasar la frecuencia de arranque al motor (SetInitialFrequency) para distinguir el primer cambio de emisora.'
+}
+# SDR# guarda el fondo del espectro: las zonas solo se actualizan si el pintado lo vuelve a pedir
+# cuando cambia el estado del decodificador (activar HD, sincronia, MER), no solo con las casillas.
+$overlay = Get-Content -Raw -LiteralPath (Join-Path $root 'src\SDRSharp.NRSC5\SidebandOverlay.cs')
+if ($overlay -notmatch '_engine\.StatusChanged \+=' -or $overlay -notmatch 'InvalidateSpectrumGraphics\(\)') {
+    throw 'SidebandOverlay debe escuchar StatusChanged y pedir InvalidateSpectrumGraphics cuando cambia lo que dibuja.'
+}
+# Ni la grabacion de prueba (215 MB, por encima del limite de GitHub) ni lo que se compila o se
+# copia en native deben llegar al repositorio; el parche y el commit 5fe1c3b bastan. Tampoco la
+# muestra de nrsc5 (23 MB, no hace falta para compilar) ni la libnrsc5 de serie de referencia
+# (la misma de FM-DX-Windows-Portable\runtime\nrsc5).
+$gitignore = Get-Content -Raw -LiteralPath (Join-Path $root '.gitignore')
+foreach ($pattern in '/tests/SidebandChecks/recordings/', '/native/build/', '/native/out/', '/native/nrsc5-pristine/', '/.superpowers/',
+    '/native/reference/', '/native/nrsc5/support/sample.xz') {
+    if ($gitignore -notmatch "(?m)^$([regex]::Escape($pattern))\r?$") { throw ".gitignore debe excluir $pattern, en una linea propia." }
+}
+# La libnrsc5.dll del paquete esta modificada: la GPLv3 pide decirlo y senalar la fuente.
+foreach ($notice in 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.es.md') {
+    if (-not (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root $notice)).Contains('nrsc5-sidebands.patch')) {
+        throw "$notice debe decir que la libnrsc5.dll distribuida lleva native/patches/nrsc5-sidebands.patch."
+    }
+}
+$sidebandCallers = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\SDRSharp.NRSC5') -Filter '*.cs' -File |
+    Where-Object { (Get-Content -Raw -LiteralPath $_.FullName) -match 'nrsc5_set_sidebands\s*\(' } |
+    ForEach-Object { $_.Name } | Where-Object { $_ -notin 'Nrsc5Native.cs','Nrsc5Engine.cs' })
+if ($sidebandCallers.Count -gt 0) {
+    throw "nrsc5_set_sidebands solo puede usarse en Nrsc5Native.cs y Nrsc5Engine.cs, no en: $($sidebandCallers -join ', ')"
 }
 # El Artwork desfasado venia de mostrar la ultima imagen vista cuando faltaba la correcta.
 if ($engine -match '_latestArtByProgram') {
@@ -173,6 +224,11 @@ if ($Distribution) {
         Where-Object { $_.Name -notin $nativeDlls }
     if ($unexpected) {
         throw "La distribucion contiene DLL nativas ajenas a NRSC5: $($unexpected.Name -join ', ')"
+    }
+    # Con la libnrsc5 de serie las casillas de bandas laterales saldrian deshabilitadas.
+    $libnrsc5 = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $Distribution 'NRSC5Runtime\libnrsc5.dll')))
+    if (-not $libnrsc5.Contains('nrsc5_set_sidebands')) {
+        throw 'La libnrsc5.dll de la distribucion no exporta nrsc5_set_sidebands: compilela con native\Build-Libnrsc5.ps1.'
     }
 }
 

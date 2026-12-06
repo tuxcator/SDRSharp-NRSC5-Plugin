@@ -19,5 +19,8 @@
     <Compile Include="..\..\src\SDRSharp.NRSC5\HereImages.cs" />
     <Compile Include="..\..\src\SDRSharp.NRSC5\TrackPresentation.cs" />
     <Compile Include="..\..\src\SDRSharp.NRSC5\IqBlockQueue.cs" />
+    <Compile Include="..\..\src\SDRSharp.NRSC5\SidebandSelection.cs" />
+    <!-- Solo la parte pura de las zonas verdes: el pintado usa SDR# y WinForms. -->
+    <Compile Include="..\..\src\SDRSharp.NRSC5\SidebandOverlay.Geometry.cs" />
   </ItemGroup>
 </Project>

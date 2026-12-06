@@ -9,11 +9,23 @@ VerifySuspectSites();
 VerifyDataServices();
 VerifyTrackPresentation();
 VerifyIqQueue();
+VerifySidebandSelection();
+VerifySidebandOverlay();
+VerifySidebandProbe();
 
 if (args.Length != 1) throw new ArgumentException("Indique la carpeta NRSC5Runtime.");
 var runtime = Path.GetFullPath(args[0]);
 var library = Path.Combine(runtime, "libnrsc5.dll");
 if (!File.Exists(library)) throw new FileNotFoundException("No se encontro libnrsc5.dll", library);
+
+// Misma disposicion que SDR#: NRSC5Runtime junto al ejecutable y nada cargado todavia. Asi es
+// como el panel pregunta por primera vez si la DLL puede apagar bandas, antes de abrir sesion;
+// con la DLL ya cargada por ruta la pregunta acertaba aunque en SDR# fallara.
+var mirror = Path.Combine(AppContext.BaseDirectory, "NRSC5Runtime");
+Directory.CreateDirectory(mirror);
+foreach (var dll in Directory.GetFiles(runtime, "*.dll"))
+    File.Copy(dll, Path.Combine(mirror, Path.GetFileName(dll)), overwrite: true);
+var supportsBeforeLoad = Nrsc5Native.SupportsSidebandSelection;
 
 AddDllDirectory(runtime);
 var module = NativeLibrary.Load(library);
@@ -25,6 +37,32 @@ try
     if (result != 0 || state == IntPtr.Zero) throw new InvalidOperationException($"nrsc5_open_pipe devolvio {result}.");
     close(state);
     Console.WriteLine("[OK] libnrsc5 cargo, abrio una sesion IQ y la cerro correctamente.");
+
+    // El plugin decide si habilita las casillas con Nrsc5Native.SupportsSidebandSelection; aqui
+    // se compara con la DLL real y, si la funcion existe, se comprueba su contrato.
+    var hasSidebands = NativeLibrary.TryGetExport(module, "nrsc5_set_sidebands", out var setSidebandsPtr);
+    if (supportsBeforeLoad != hasSidebands)
+        throw new InvalidOperationException($"SupportsSidebandSelection = {supportsBeforeLoad} desde NRSC5Runtime, pero la DLL dice {hasSidebands}.");
+    if (hasSidebands)
+    {
+        var setSidebands = Marshal.GetDelegateForFunctionPointer<SetSidebands>(setSidebandsPtr);
+        if (open(out state) != 0 || state == IntPtr.Zero) throw new InvalidOperationException("nrsc5_open_pipe fallo.");
+        try
+        {
+            if (setSidebands(state, 0, 0) != -1) throw new InvalidOperationException("nrsc5_set_sidebands(0, 0) debe devolver -1.");
+            if (setSidebands(state, 1, 0) != 0 || setSidebands(state, 0, 1) != 0 || setSidebands(state, 1, 1) != 0)
+                throw new InvalidOperationException("nrsc5_set_sidebands debe aceptar una banda o las dos.");
+        }
+        finally
+        {
+            close(state);
+        }
+        Console.WriteLine("[OK] nrsc5_set_sidebands rechaza apagar las dos bandas y acepta una sola o las dos.");
+    }
+    else
+    {
+        Console.WriteLine("[--] Esta libnrsc5.dll no tiene nrsc5_set_sidebands: el plugin deshabilitara las casillas.");
+    }
 }
 finally
 {
@@ -472,6 +510,115 @@ static void VerifyDataServices()
     }
 }
 
+// Bandas laterales: las casillas hablan en RF (inferior = por debajo de la portadora) y la
+// eleccion vale solo para la emisora sintonizada. libnrsc5 habla en terminos NRSC-5, donde el
+// espectro FM esta invertido: su banda inferior es la que esta por encima en RF.
+static void VerifySidebandSelection()
+{
+    var s = new SidebandSelection();
+    var changes = 0;
+    s.Changed += () => changes++;
+    Check(s.Lower && s.Upper, "Arranca con las dos bandas");
+    Check(s.TrySet(false, true) && !s.Lower && s.Upper && changes == 1, "Apaga la inferior y avisa");
+    Check(!s.TrySet(false, false) && !s.Lower && s.Upper && changes == 1, "Rechaza apagar las dos, sin avisar");
+    Check(s.TrySet(false, true) && changes == 1, "Repetir el mismo valor no avisa");
+    Check(s.TakePending(out var l, out var u) && !l && u, "Pendiente tras el cambio");
+    Check(!s.TakePending(out _, out _), "Solo una vez");
+    s.MarkSessionRestarted();                                       // SidebandSelection_ReappliesAfterSessionRestart
+    Check(s.TakePending(out l, out u) && !l && u, "Se reaplica tras reiniciar la sesion");
+    Check(!s.OnStationChanged(103_700_000, 103_740_000) && !s.Lower, "Sintonia fina: se queda");            // SidebandSelection_StationChangeFineTune
+    Check(s.OnStationChanged(103_700_000, 103_900_000) && s.Lower && s.Upper && changes == 2,
+        "Otra emisora: vuelven las dos y avisa");                                                          // SidebandSelection_StationChangeResets
+    Check(s.TakePending(out l, out u) && l && u, "La vuelta a las dos tambien se aplica a libnrsc5");
+    Check(!s.OnStationChanged(0, 103_900_000), "La primera sintonia no cuenta como cambio");
+    Check(!s.OnStationChanged(103_900_000, 104_500_000) && changes == 2, "Cambiar de emisora con las dos activas no avisa");
+
+    // SidebandSelection_StationChangeBySmallSteps: la rueda sobre la cifra de 10 kHz, o arrastrar
+    // el VFO, llega a otra emisora en pasos pequeños; cuenta la distancia a donde se apagó la banda.
+    var walk = new SidebandSelection();
+    walk.OnStationChanged(103_690_000, 103_700_000);
+    walk.TrySet(true, false);
+    var back = false;
+    for (long f = 103_700_000; f < 103_900_000; f += 10_000) back |= walk.OnStationChanged(f, f + 10_000);
+    Check(back && walk.Lower && walk.Upper, "Subir de 10 en 10 kHz hasta otra emisora tambien devuelve las dos");
+    walk.TrySet(true, false);
+    foreach (var (from, to) in new[] { (103_900_000L, 103_930_000L), (103_930_000L, 103_900_000L), (103_900_000L, 103_870_000L) })
+        walk.OnStationChanged(from, to);
+    Check(!walk.Upper, "Retocar la sintonia alrededor de la misma emisora no la devuelve");
+
+    // La tarjeta "MER L / U" sigue mostrando el MER de la banda apagada, entre parentesis.
+    var inv = System.Globalization.CultureInfo.InvariantCulture;
+    Check(SidebandSelection.MerCardText(18.04f, 17.11f, lowerOn: true, upperOn: true, inv) == "18.0 / 17.1 dB", "Tarjeta MER con las dos");
+    Check(SidebandSelection.MerCardText(18.04f, 17.11f, lowerOn: true, upperOn: false, inv) == "18.0 / (17.1) dB", "Tarjeta MER con la superior apagada");
+    Check(SidebandSelection.MerCardText(-12.6f, 17.11f, lowerOn: false, upperOn: true, inv) == "(-12.6) / 17.1 dB", "Tarjeta MER con la inferior apagada y tapada");
+
+    Check(SidebandSelection.ToNative(lower: false, upper: true) == (1, 0), "Apagar la inferior RF apaga la superior NRSC-5");
+    Check(SidebandSelection.ToNative(lower: true, upper: false) == (0, 1), "Apagar la superior RF apaga la inferior NRSC-5");
+    Check(SidebandSelection.ToNative(lower: true, upper: true) == (1, 1), "Las dos activas");
+    Check(SidebandSelection.MerToRf(nrsc5Lower: 17f, nrsc5Upper: 5f) == (5f, 17f), "El MER de libnrsc5 pasa a terminos de RF");
+
+    Console.WriteLine("[OK] La eleccion de bandas laterales se aplica una vez, vuelve a las dos al cambiar de emisora y traduce RF a NRSC-5.");
+
+    static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
+
+// Las zonas verdes se pintan sobre el espectro de SDR#, que puede tener zoom o el VFO pegado
+// al borde: una banda puede quedar entera, a medias o del todo fuera de la vista.
+static void VerifySidebandOverlay()
+{
+    Check(SidebandOverlay.ClipSpan(10, 50, 100) == (10f, 50f), "Dentro");
+    Check(SidebandOverlay.ClipSpan(50, 10, 100) == (10f, 50f), "Ordena");
+    Check(SidebandOverlay.ClipSpan(-30, 40, 100) == (0f, 40f), "Recorta por la izquierda");      // SidebandOverlay_ClipsToVisibleWidth
+    Check(SidebandOverlay.ClipSpan(60, 140, 100) == (60f, 100f), "Recorta por la derecha");
+    Check(SidebandOverlay.ClipSpan(120, 300, 100) is null, "Fuera por la derecha");
+    Check(SidebandOverlay.ClipSpan(-300, -120, 100) is null, "Fuera por la izquierda");
+    Check(SidebandOverlay.ClipSpan(float.NaN, 40, 100) is null, "NaN");
+    Check(SidebandOverlay.ClipSpan(10, 50, 0) is null, "Espectro sin ancho");
+    Check(SidebandOverlay.InnerHz == 129_361 && SidebandOverlay.OuterHz == 198_402, "Bordes de las bandas principales");
+
+    // Como los chips de SDRust ("HD inf · 18.1 dB"), cada zona dice su MER o que esta apagada.
+    Check(SidebandOverlay.Label(upper: false, on: true, merDb: 18.06f) == "HD lower · 18.1 dB", "Inferior con MER");
+    Check(SidebandOverlay.Label(upper: true, on: true, merDb: null) == "HD upper", "Superior sin MER todavia");
+    // La apagada sigue diciendo su MER: es lo que avisa de que la extranjera se fue.
+    Check(SidebandOverlay.Label(upper: true, on: false, merDb: 16.7f) == "HD upper · OFF · 16.7 dB", "Apagada, con su MER");
+    Check(SidebandOverlay.Label(upper: true, on: false, merDb: null) == "HD upper · OFF", "Apagada, sin sincronia");
+
+    // SDR# guarda el fondo del espectro y solo lo vuelve a pedir si algo lo invalida: la escena
+    // dice cuando lo dibujado cambio (HD activado o no, casillas, MER redondeado a lo que se lee).
+    Check(SidebandOverlay.Scene(enabled: false, lowerOn: true, upperOn: true, merLower: 18f, merUpper: 17f) == "", "Sin HD no se dibuja nada");
+    Check(SidebandOverlay.Scene(true, true, true, 18.04f, 17.11f) == "HD lower · 18.0 dB\nHD upper · 17.1 dB", "Escena con las dos");
+    Check(SidebandOverlay.Scene(true, true, true, 18.01f, 17.11f) == SidebandOverlay.Scene(true, true, true, 18.04f, 17.13f),
+        "Un cambio de MER que no se ve no pide redibujar");
+    Check(SidebandOverlay.Scene(true, true, true, 18.04f, 17.11f) != SidebandOverlay.Scene(true, true, true, 18.06f, 17.11f),
+        "Un cambio de MER que se ve pide redibujar");
+    Check(SidebandOverlay.Scene(true, true, true, 18f, 17f) != SidebandOverlay.Scene(true, true, true, null, null), "Perder la sincronia pide redibujar");
+
+    Console.WriteLine("[OK] Las zonas de las bandas laterales se recortan a lo visible y se rotulan con su MER.");
+
+    static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
+
+// El panel pregunta por la funcion al construirse. Si libnrsc5 no carga (SDR# x86, falta
+// libfftw3f), la pregunta debe responder "no" y dejar que Start() muestre el error de siempre.
+static void VerifySidebandProbe()
+{
+    Check(!Nrsc5Native.HasSidebandExport(() => throw new BadImageFormatException("SDR# x86")), "DLL de otra arquitectura");
+    Check(!Nrsc5Native.HasSidebandExport(() => throw new DllNotFoundException("libfftw3f-3.dll")), "Falta una dependencia");
+
+    Console.WriteLine("[OK] Si libnrsc5 no carga, las casillas se deshabilitan sin romper el panel.");
+
+    static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
+
 [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
 static extern IntPtr AddDllDirectory(string path);
 
@@ -480,3 +627,6 @@ delegate int OpenPipe(out IntPtr state);
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 delegate void Close(IntPtr state);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+delegate int SetSidebands(IntPtr state, int lower, int upper);

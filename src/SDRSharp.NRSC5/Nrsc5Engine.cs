@@ -366,6 +366,20 @@ internal sealed class Nrsc5Engine : IDisposable
         UpdateStatus(s => s with { OffsetHz = value });
     }
 
+    /// <summary>
+    /// Which HD sidebands the decoder uses, in RF terms. The panel sets it; the decoder thread
+    /// hands it to libnrsc5 before the next block. Tuning another station brings both back.
+    /// </summary>
+    public SidebandSelection Sidebands { get; } = new();
+
+    /// <summary>
+    /// The frequency SDR# is on when the plugin loads. Without it the first retune finds no
+    /// previous frequency, so it could not tell fine tuning from a new station: a sideband
+    /// switched off here stayed off on the next station, and a first nudge reset the subchannel.
+    /// </summary>
+    public void SetInitialFrequency(long frequency) =>
+        Interlocked.CompareExchange(ref _lastTunedFrequency, frequency, 0);
+
     public void NotifyFrequencyChanged(long frequency)
     {
         // Every new station starts on HD1. The subchannel line-up belongs to the station,
@@ -373,6 +387,8 @@ internal sealed class Nrsc5Engine : IDisposable
         // broadcasts HD1 just leaves the decoder waiting for audio that never comes while
         // the analog path plays. Fine tuning the same station keeps the current subchannel.
         var previous = Interlocked.Exchange(ref _lastTunedFrequency, frequency);
+        // A sideband switched off because of a neighbour belongs to that station, too.
+        Sidebands.OnStationChanged(previous, frequency);
         if (previous == 0 || Math.Abs(frequency - previous) > StationStepHz)
         {
             Volatile.Write(ref _selectedProgram, 0);
@@ -515,6 +531,7 @@ internal sealed class Nrsc5Engine : IDisposable
             {
                 if (_session != IntPtr.Zero)
                 {
+                    ApplySidebands();
                     fixed (float* samples = _iqOutput)
                         Nrsc5Native.nrsc5_pipe_samples_cf32(_session, samples, (uint)(produced * 2));
                 }
@@ -522,6 +539,19 @@ internal sealed class Nrsc5Engine : IDisposable
         }
 
         AccountLoad(Stopwatch.GetTimestamp() - started, complexCount / block.Rate);
+    }
+
+    /// <summary>
+    /// Hands a changed sideband choice to libnrsc5. Called with <see cref="_sessionGate"/> held
+    /// and a live session, so the native state is never touched while it is being replaced.
+    /// </summary>
+    private void ApplySidebands()
+    {
+        if (!Nrsc5Native.SupportsSidebandSelection || !Sidebands.TakePending(out var lower, out var upper)) return;
+        var (nativeLower, nativeUpper) = SidebandSelection.ToNative(lower, upper);
+        var result = Nrsc5Native.nrsc5_set_sidebands(_session, nativeLower, nativeUpper);
+        if (MetadataTrace.Enabled)
+            MetadataTrace.Write($"SIDE lower={(lower ? "on" : "off")} upper={(upper ? "on" : "off")} (nrsc5 {nativeLower}/{nativeUpper} -> {result})");
     }
 
     /// <summary>
@@ -698,6 +728,8 @@ internal sealed class Nrsc5Engine : IDisposable
 
                 Nrsc5Native.nrsc5_start(state);
                 _session = state;
+                // A fresh session decodes with both sidebands; re-apply the listener's choice.
+                Sidebands.MarkSessionRestarted();
                 EnsureDecoderThread();
                 ResetIq();
                 ResetAudio();
@@ -815,9 +847,15 @@ internal sealed class Nrsc5Engine : IDisposable
                     UpdateStatus(s => s with { Message = "HD signal unstable; holding buffered audio..." });
                     break;
                 case Nrsc5Event.Mer:
-                    var lower = ReadFloat(union, Nrsc5Layout.MerLower);
-                    var upper = ReadFloat(union, Nrsc5Layout.MerUpper);
-                    UpdateStatus(s => s with { MerLower = lower, MerUpper = upper, SnrDb = (lower + upper) / 2 });
+                    // libnrsc5 reports in NRSC-5 terms (spectrum inverted); the panel and the
+                    // spectrum work in RF terms. A switched-off sideband is still measured, but
+                    // the decoder does not use it, so the SNR estimate comes from those in use.
+                    var (lower, upper) = SidebandSelection.MerToRf(
+                        ReadFloat(union, Nrsc5Layout.MerLower), ReadFloat(union, Nrsc5Layout.MerUpper));
+                    var useLower = Sidebands.Lower || !Nrsc5Native.SupportsSidebandSelection;
+                    var useUpper = Sidebands.Upper || !Nrsc5Native.SupportsSidebandSelection;
+                    var snr = useLower && useUpper ? (lower + upper) / 2 : useLower ? lower : upper;
+                    UpdateStatus(s => s with { MerLower = lower, MerUpper = upper, SnrDb = snr });
                     break;
                 case Nrsc5Event.Ber:
                     UpdateStatus(s => s with { Ber = ReadFloat(union, Nrsc5Layout.BerCber) });

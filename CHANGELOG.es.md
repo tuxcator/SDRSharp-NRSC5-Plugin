@@ -4,6 +4,39 @@
 
 ## Sin publicar — después de la compilación de desarrollo 4.0.0
 
+- **Apagar una banda lateral HD cuando una emisora extranjera la tapa.** Con tropo o
+  E-skip, una FM lejana en el canal adyacente (±200 kHz) puede cubrir una de las dos
+  bandas laterales digitales y hacer perder la sincronía a la emisora local. Las casillas
+  nuevas **Lower sideband** y **Upper sideband** del panel apagan la banda tapada y el
+  decodificador sigue con la otra. En el espectro de SDR# cada banda se ilumina en verde
+  claro con su MER («HD lower · 18.1 dB»), o con rayas grises y «OFF» si está apagada,
+  sin salirse de la cuadrícula (los ejes y el RDS quedan a la vista). La apagada sigue
+  mostrando su MER, en el rótulo y entre paréntesis en la tarjeta «MER L / U»: cuando sube
+  hasta el de la otra, la extranjera se fue. No se pueden apagar las dos. Al alejarse más
+  de 50 kHz de donde se apagó la banda vuelven las dos, aunque sea en pasos pequeños, y la
+  elección no se guarda. Medido con la grabación de XHTKR 103,7 y una FM sintética a +200 kHz (nivel
+  sobre la potencia de la banda lateral de ese lado): con las dos bandas se recibe el 16,9 % de las tramas a 20 dB y el 0 % a 30 dB; con la banda
+  tapada apagada, el 100 % de 0 a 30 dB, con BER 0. Lo mismo a −200 kHz, y de 15 a 40 dB
+  en los dos lados. En la grabación, HD1, HD2 y HD3 siguen completos con una sola banda;
+  los programas que una emisora lleve en las particiones extendidas necesitan las dos.
+  En vivo (Airspy HF+), al apagar una banda HD1 sigue sincronizado con BER 0.
+- **Requiere la `libnrsc5.dll` de este plugin.** El parche
+  [`native/patches/nrsc5-sidebands.patch`](native/patches/nrsc5-sidebands.patch) añade
+  `nrsc5_set_sidebands`, hace que el sincronizador y el decodificador no usen la banda
+  apagada, y filtra la adquisición inicial a un solo lado, porque si no el interferente
+  la capturaba antes del primer símbolo. Con las dos bandas encendidas, el audio es
+  idéntico bit a bit al de la libnrsc5 de serie. Con una libnrsc5 sin el parche, las
+  casillas salen deshabilitadas con una explicación. `scripts\Build.ps1` se niega a
+  empaquetar sin ella: compílela antes con `native\Build-Libnrsc5.ps1`.
+- **«MER L / U» ahora en términos de RF.** L es la banda por debajo de la portadora (a la
+  izquierda en el espectro), igual que las casillas y las zonas verdes. Antes el panel
+  mostraba las etiquetas de libnrsc5, que están invertidas porque la FM de NRSC-5 va
+  invertida en espectro. Quien lo compare con otros programas basados en nrsc5 verá L y U
+  cambiados.
+- **El motor conoce la frecuencia de arranque.** Antes, el primer cambio de sintonía
+  después de abrir SDR# contaba como «primera sintonía». Por eso un primer retoque fino
+  volvía a HD1, y una banda apagada no volvía al pasar a otra emisora.
+
 - **Mezclador y remuestreador unas cuatro veces más rápidos.** Lo que el hilo
   `NRSC-5 decoder` hace antes de `libnrsc5` pasa de 1,54 ms a 0,35 ms por bloque a
   912 kS/s (4,4×), y de 4,3 % a 1,0 % de un núcleo; entre 4,1× y 4,8× de 744 kS/s a

@@ -4,6 +4,39 @@
 
 ## Unreleased — after development build 4.0.0
 
+- **Switch off an HD sideband when a foreign station covers it.** During tropo or E-skip,
+  a distant FM station on the adjacent channel (±200 kHz) can cover one of the two
+  digital sidebands and make the local station lose sync. The new **Lower sideband** and
+  **Upper sideband** checkboxes on the panel switch the covered sideband off, and the
+  decoder carries on with the other one. On SDR#'s spectrum each sideband is lit light
+  green with its MER ("HD lower · 18.1 dB"), or grey-hatched with "OFF" when switched
+  off. The zones stay inside the grid, so the axes and RDS remain readable. A switched-off
+  sideband still shows its MER, in its caption and in brackets on the "MER L / U" card:
+  when it climbs back to the other one's, the foreign station has gone. Both cannot be off
+  at once. Moving more than 50 kHz from where the sideband was switched off brings both
+  back, even in small steps, and the choice is not saved. Measured on the XHTKR 103.7 recording with a synthetic FM
+  station at +200 kHz (level over that side's sideband power): with both sidebands, 16.9% of frames get through at 20 dB and 0%
+  at 30 dB. With the covered sideband off, 100% from 0 to 30 dB, at BER 0. The same holds
+  at −200 kHz, and from 15 to 40 dB on both sides. On the recording, HD1, HD2 and HD3 all
+  stay complete on a single sideband. Programs a station carries in the extended
+  partitions need both. Live (Airspy HF+), HD1 stays synced at BER 0 with one sideband
+  off.
+- **Needs this plugin's `libnrsc5.dll`.** The patch
+  [`native/patches/nrsc5-sidebands.patch`](native/patches/nrsc5-sidebands.patch) adds
+  `nrsc5_set_sidebands` and makes the synchroniser and decoder ignore the disabled
+  sideband. It also filters coarse acquisition to one side; without that, the interferer
+  captured acquisition before the first symbol. With both sidebands on, the audio is
+  bit-identical to stock libnrsc5. With an unpatched libnrsc5 the checkboxes are
+  disabled, with an explanation. `scripts\Build.ps1` refuses to package without the
+  patched DLL; build it first with `native\Build-Libnrsc5.ps1`.
+- **"MER L / U" now in RF terms.** L is the sideband below the carrier (left on the
+  spectrum), matching the checkboxes and the green zones. The panel used to show
+  libnrsc5's labels, which are swapped because NRSC-5 FM is spectrally inverted.
+  Compared with other nrsc5-based programs, L and U will look swapped.
+- **The engine knows the start-up frequency.** The first retune after SDR# opened used to
+  count as a "first tune". Because of that, a first fine adjustment went back to HD1, and
+  a switched-off sideband stayed off on the next station.
+
 - **Mixer and resampler about four times faster.** What the `NRSC-5 decoder` thread does
   before `libnrsc5` drops from 1.54 ms to 0.35 ms per block at 912 kS/s (4.4×), and from
   4.3% to 1.0% of a core; between 4.1× and 4.8× from 744 kS/s to 1.2 MS/s. The resampler
